@@ -1,20 +1,53 @@
-// Point de départ : on assemble les morceaux et on lance le serveur
+mod auth;
+mod config;
 mod errors;
 mod models;
+mod observability;
 mod repository;
 mod routes;
 mod service;
 
+use tracing_subscriber::EnvFilter;
+
+async fn shutdown_signal(repository: repository::Repository) {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.ok();
+    };
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("Impossible d'écouter SIGTERM")
+            .recv()
+            .await;
+    };
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    tracing::info!("arrêt demandé");
+    repository.close();
+}
+
 #[tokio::main]
 async fn main() {
-    // L'adresse de la base vient d'une variable d'environnement
-    let url = std::env::var("DATABASE_URL").expect("Il manque la variable DATABASE_URL");
-    let repository = repository::Repository::connect(&url)
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .init();
+
+    let config = config::Config::from_env();
+    auth::load_key(&config);
+    let repository = repository::Repository::connect(&config.database_url, config.db_max_connections)
         .await
         .expect("Impossible de se connecter à la base");
-    let app = routes::create_router(repository);
+    let app = routes::create_router(repository.clone());
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await.unwrap();
-    println!("Serveur lancé sur http://localhost:8080/tasks");
-    axum::serve(listener, app).await.unwrap();
+    let listener = tokio::net::TcpListener::bind(&config.bind_addr)
+        .await
+        .expect("Impossible d'ouvrir le port");
+    tracing::info!(addr = %config.bind_addr, "serveur lancé");
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(repository))
+        .await
+        .unwrap();
+    tracing::info!("serveur arrêté");
 }

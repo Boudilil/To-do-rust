@@ -4,6 +4,8 @@ info:
   version: 1.0.0
 servers:
   - url: http://localhost:8080
+security:
+  - bearerAuth: []
 paths:
   /tasks:
     get:
@@ -15,10 +17,11 @@ paths:
           schema: { type: integer, minimum: 0, default: 20 }
         - name: after
           in: query
-          description: Curseur reçu dans "next"
-          schema: { type: integer, minimum: 0 }
+          description: Curseur opaque reçu dans "next"
+          schema: { type: string }
       responses:
         "500": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "200":
           description: Une page de tâches
           content:
@@ -34,6 +37,7 @@ paths:
             schema: { $ref: "#/components/schemas/NewTask" }
       responses:
         "500": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "201":
           description: Tâche créée
           headers:
@@ -50,11 +54,12 @@ paths:
       - name: id
         in: path
         required: true
-        schema: { type: integer, minimum: 0 }
+        schema: { type: string, format: uuid }
     get:
       summary: Lire une tâche
       responses:
         "500": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "200":
           description: La tâche
           content:
@@ -62,6 +67,7 @@ paths:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
     patch:
       summary: Modifier une tâche
       requestBody:
@@ -71,6 +77,7 @@ paths:
             schema: { $ref: "#/components/schemas/TaskChanges" }
       responses:
         "500": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "200":
           description: La tâche modifiée
           content:
@@ -78,17 +85,72 @@ paths:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
         "415": { $ref: "#/components/responses/Problem" }
         "422": { $ref: "#/components/responses/Problem" }
     delete:
       summary: Supprimer une tâche
       responses:
         "500": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "204": { description: Tâche supprimée }
         "400": { $ref: "#/components/responses/Problem" }
         "404": { $ref: "#/components/responses/Problem" }
+        "403": { $ref: "#/components/responses/Problem" }
+  /health:
+    get:
+      summary: Le processus répond
+      security: []
+      responses:
+        "200": { description: Vivant }
+  /ready:
+    get:
+      summary: La base de données répond
+      security: []
+      responses:
+        "200": { description: Prêt }
+        "503": { $ref: "#/components/responses/Problem" }
+  /metrics:
+    get:
+      summary: Compteurs de requêtes, format texte Prometheus
+      security: []
+      responses:
+        "200":
+          description: Compteurs
+          content:
+            text/plain:
+              schema: { type: string }
+  /events:
+    get:
+      summary: Flux d'événements des tâches de l'appelant (SSE)
+      description: Contrat des événements décrit dans asyncapi.yaml
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          description: Dernier identifiant reçu, les événements suivants sont rejoués
+          schema: { type: integer, minimum: 0 }
+      responses:
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "200":
+          description: Flux text/event-stream
+          content:
+            text/event-stream:
+              schema: { type: string }
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   responses:
+    Unauthorized:
+      description: Jeton manquant, invalide, expiré ou destiné à un autre service
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: Bearer }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
     Problem:
       description: Erreur (RFC 9457)
       content:
@@ -97,11 +159,12 @@ components:
   schemas:
     Task:
       type: object
-      required: [id, title, done]
+      required: [id, title, done, created_at]
       properties:
-        id: { type: integer }
+        id: { type: string, format: uuid }
         title: { type: string }
         done: { type: boolean }
+        created_at: { type: string, format: date-time }
     NewTask:
       type: object
       required: [title]
@@ -119,7 +182,7 @@ components:
         items:
           type: array
           items: { $ref: "#/components/schemas/Task" }
-        next: { type: [integer, "null"] }
+        next: { type: [string, "null"] }
     Problem:
       type: object
       required: [type, title, status, detail]

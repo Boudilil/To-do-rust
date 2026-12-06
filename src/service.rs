@@ -1,14 +1,16 @@
-use crate::models::{NewTask, Page, Task, TaskChanges, TaskPage};
+use crate::auth::Claims;
+use crate::models::{NewTask, Page, Task, TaskChanges, TaskPage, decode_cursor, encode_cursor};
 use crate::repository::Repository;
+use uuid::Uuid;
 
-// Ce qui peut mal se passer
 pub enum TaskError {
     NotFound,
+    Forbidden,
     EmptyTitle,
+    BadCursor,
     Database(sqlx::Error),
 }
 
-// Permet d'écrire "?" après un appel à la base
 impl From<sqlx::Error> for TaskError {
     fn from(e: sqlx::Error) -> Self {
         TaskError::Database(e)
@@ -22,50 +24,88 @@ fn check_title(title: &str) -> Result<(), TaskError> {
     Ok(())
 }
 
-pub async fn list(repository: &Repository, page: Page) -> Result<TaskPage, TaskError> {
-    let limit = page.limit.unwrap_or(20).clamp(1, 100);
-    let after = page.after.unwrap_or(0);
+fn scope(user: &Claims) -> Option<&str> {
+    if user.role == "admin" {
+        None
+    } else {
+        Some(user.sub.as_str())
+    }
+}
 
-    // on demande une tâche de plus pour savoir s'il y a une page suivante
-    let mut items = repository.list_after(after, limit as i64 + 1).await?;
+async fn missing_or_forbidden(repository: &Repository, id: Uuid) -> TaskError {
+    match repository.find(id).await {
+        Ok(Some(_)) => TaskError::Forbidden,
+        Ok(None) => TaskError::NotFound,
+        Err(e) => TaskError::Database(e),
+    }
+}
+
+pub async fn list(
+    repository: &Repository,
+    user: &Claims,
+    page: Page,
+) -> Result<TaskPage, TaskError> {
+    let limit = page.limit.unwrap_or(20).clamp(1, 100);
+    let after = match page.after.as_deref() {
+        Some(cursor) => Some(decode_cursor(cursor).ok_or(TaskError::BadCursor)?),
+        None => None,
+    };
+    let mut items = repository
+        .list_after(&user.sub, after, limit as i64 + 1)
+        .await?;
     let has_more = items.len() > limit;
     items.truncate(limit);
     let next = if has_more {
-        items.last().map(|task| task.id)
+        items.last().map(encode_cursor)
     } else {
         None
     };
-
     Ok(TaskPage { items, next })
 }
 
-pub async fn create(repository: &Repository, new: NewTask) -> Result<Task, TaskError> {
+pub async fn create(
+    repository: &Repository,
+    user: &Claims,
+    new: NewTask,
+) -> Result<Task, TaskError> {
     check_title(&new.title)?;
-    Ok(repository.insert(new.title).await?)
+    let task = repository.insert(&user.sub, new.title).await?;
+    repository.publish("task.created", task.clone());
+    Ok(task)
 }
 
-pub async fn read(repository: &Repository, id: i64) -> Result<Task, TaskError> {
-    repository.find(id).await?.ok_or(TaskError::NotFound)
+pub async fn read(repository: &Repository, user: &Claims, id: Uuid) -> Result<Task, TaskError> {
+    let task = repository.find(id).await?.ok_or(TaskError::NotFound)?;
+    if scope(user).is_some_and(|owner| owner != task.owner) {
+        return Err(TaskError::Forbidden);
+    }
+    Ok(task)
 }
 
 pub async fn update(
     repository: &Repository,
-    id: i64,
+    user: &Claims,
+    id: Uuid,
     changes: TaskChanges,
 ) -> Result<Task, TaskError> {
     if let Some(title) = &changes.title {
         check_title(title)?;
     }
-    repository
-        .update(id, changes)
-        .await?
-        .ok_or(TaskError::NotFound)
+    match repository.update(id, scope(user), changes).await? {
+        Some(task) => {
+            repository.publish("task.updated", task.clone());
+            Ok(task)
+        }
+        None => Err(missing_or_forbidden(repository, id).await),
+    }
 }
 
-pub async fn delete(repository: &Repository, id: i64) -> Result<(), TaskError> {
-    if repository.delete(id).await? {
-        Ok(())
-    } else {
-        Err(TaskError::NotFound)
+pub async fn delete(repository: &Repository, user: &Claims, id: Uuid) -> Result<(), TaskError> {
+    match repository.delete(id, scope(user)).await? {
+        Some(task) => {
+            repository.publish("task.deleted", task);
+            Ok(())
+        }
+        None => Err(missing_or_forbidden(repository, id).await),
     }
 }

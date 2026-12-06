@@ -25,14 +25,17 @@ pub fn error(status: StatusCode, detail: impl Into<String>) -> Response {
     (status, headers, Json(problem)).into_response()
 }
 
-// Traduit une erreur de la logique en réponse HTTP
 impl IntoResponse for TaskError {
     fn into_response(self) -> Response {
         match self {
             TaskError::NotFound => error(StatusCode::NOT_FOUND, "Cette tâche n'existe pas"),
+            TaskError::Forbidden => {
+                error(StatusCode::FORBIDDEN, "Cette tâche ne vous appartient pas")
+            }
+            TaskError::BadCursor => error(StatusCode::BAD_REQUEST, "Curseur invalide"),
             TaskError::EmptyTitle => error(StatusCode::UNPROCESSABLE_ENTITY, "Le titre est vide"),
             TaskError::Database(e) => {
-                eprintln!("Erreur de base de données : {e}"); // le détail reste côté serveur
+                tracing::error!(error = %e, "erreur de base de données");
                 error(StatusCode::INTERNAL_SERVER_ERROR, "Erreur interne")
             }
         }

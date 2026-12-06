@@ -1,37 +1,64 @@
-// Les données échangées
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-// Une tâche
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Clone, Serialize, sqlx::FromRow)]
 pub struct Task {
-    pub id: i64,
+    pub id: Uuid,
     pub title: String,
     pub done: bool,
+    #[serde(skip_serializing)]
+    pub owner: String,
+    pub created_at: DateTime<Utc>,
 }
 
-// Ce que le client envoie pour créer une tâche
+#[derive(Clone)]
+pub struct TaskEvent {
+    pub id: u64,
+    pub kind: &'static str,
+    pub task: Task,
+}
+
 #[derive(Deserialize)]
 pub struct NewTask {
     pub title: String,
 }
 
-// Ce que le client envoie pour modifier une tâche
 #[derive(Deserialize)]
 pub struct TaskChanges {
     pub title: Option<String>,
     pub done: Option<bool>,
 }
 
-// Les paramètres de pagination : /tasks?limit=2&after=4
 #[derive(Deserialize)]
 pub struct Page {
     pub limit: Option<usize>,
-    pub after: Option<i64>, //l'id de la dernière tâche déjà reçue
+    pub after: Option<String>,
 }
 
-// Une page de résultats
 #[derive(Serialize)]
 pub struct TaskPage {
     pub items: Vec<Task>,
-    pub next: Option<i64>, //null s'il n'y a plus rien
+    pub next: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CursorData {
+    c: DateTime<Utc>,
+    i: Uuid,
+}
+
+pub fn encode_cursor(task: &Task) -> String {
+    let data = CursorData {
+        c: task.created_at,
+        i: task.id,
+    };
+    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&data).unwrap())
+}
+
+pub fn decode_cursor(cursor: &str) -> Option<(DateTime<Utc>, Uuid)> {
+    let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
+    let data: CursorData = serde_json::from_slice(&bytes).ok()?;
+    Some((data.c, data.i))
 }

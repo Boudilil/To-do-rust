@@ -1,0 +1,79 @@
+asyncapi: 3.0.0
+info:
+  title: Événements du service de tâches
+  version: 1.0.0
+  description: >
+    Chaque création, modification ou suppression de tâche produit un événement.
+    Le flux est authentifié par le même JWT que l'API et ne transporte que les
+    événements des tâches dont l'appelant est propriétaire.
+servers:
+  local:
+    host: localhost:8080
+    protocol: http
+    security:
+      - $ref: "#/components/securitySchemes/bearerAuth"
+channels:
+  events:
+    address: /events
+    messages:
+      taskCreated: { $ref: "#/components/messages/taskCreated" }
+      taskUpdated: { $ref: "#/components/messages/taskUpdated" }
+      taskDeleted: { $ref: "#/components/messages/taskDeleted" }
+      resync: { $ref: "#/components/messages/resync" }
+operations:
+  receiveTaskEvents:
+    action: receive
+    channel: { $ref: "#/channels/events" }
+    summary: Recevoir en SSE les événements de ses propres tâches
+    description: >
+      GET /events avec l'en-tête Authorization: Bearer. La réponse est un flux
+      text/event-stream. Le champ event de chaque trame porte le nom de
+      l'événement et le champ data la tâche en JSON. Le champ id est un entier
+      croissant propre à l'instance. Un jeton absent ou invalide donne 401 avant
+      l'ouverture du flux. À la reconnexion, le client envoie Last-Event-ID et le
+      serveur rejoue les 1000 derniers événements en mémoire dont l'id est plus
+      grand. Si le client est trop lent ou si l'historique ne couvre plus
+      l'absence, le serveur envoie un événement resync sans données : le client
+      relit alors l'état avec GET /tasks. Les identifiants repartent de 1 au
+      redémarrage du service, ce qui oblige aussi à relire l'état.
+    messages:
+      - $ref: "#/channels/events/messages/taskCreated"
+      - $ref: "#/channels/events/messages/taskUpdated"
+      - $ref: "#/channels/events/messages/taskDeleted"
+      - $ref: "#/channels/events/messages/resync"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  messages:
+    taskCreated:
+      name: task.created
+      title: Tâche créée
+      contentType: application/json
+      payload: { $ref: "#/components/schemas/Task" }
+    taskUpdated:
+      name: task.updated
+      title: Tâche modifiée
+      contentType: application/json
+      payload: { $ref: "#/components/schemas/Task" }
+    taskDeleted:
+      name: task.deleted
+      title: Tâche supprimée, payload = dernier état connu
+      contentType: application/json
+      payload: { $ref: "#/components/schemas/Task" }
+    resync:
+      name: resync
+      title: Des événements ont été perdus, relire l'état
+      contentType: text/plain
+      payload: { type: string, maxLength: 0 }
+  schemas:
+    Task:
+      type: object
+      required: [id, title, done, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        done: { type: boolean }
+        created_at: { type: string, format: date-time }
